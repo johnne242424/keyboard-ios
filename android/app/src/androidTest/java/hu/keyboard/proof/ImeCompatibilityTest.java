@@ -77,6 +77,85 @@ public class ImeCompatibilityTest extends ImeFixture {
     assertEquals(language, new KeyboardSettings(context).language());
   }
 
+  private void dragDelete(float words, float rows, Runnable whileHeld) throws Exception {
+    Rect rect = keyboardBounds();
+    float dp = context.getResources().getDisplayMetrics().density;
+    float[] center = middle("delete");
+    float x = rect.left + center[0] * rect.width() / 1179f, y = designToScreenY(rect, center[1]);
+    float dx = words * KeyboardProofView.DELETE_WORD * dp, dy = rows * KeyboardProofView.PAD_ROW * dp;
+    long down = SystemClock.uptimeMillis();
+    int steps = 12;
+    inject(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, y, 0));
+    SystemClock.sleep(20);
+    for (int i = 1; i <= steps; i++) {
+      float part = i / (float) steps;
+      inject(MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE,
+          x + dx * part, y + dy * part, 0));
+      SystemClock.sleep(20);
+    }
+    instrumentation.waitForIdleSync();
+    if (whileHeld != null) whileHeld.run();
+    inject(MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x + dx, y + dy, 0));
+    instrumentation.waitForIdleSync();
+  }
+
+  @Test
+  public void draggingFromDeleteHighlightsAndDeletesWordsAndLines() throws Exception {
+    EditText field = focus(R.id.test_message);
+    instrumentation.runOnMainSync(() -> {
+      field.setText("xin chào mọi người");
+      field.setSelection(field.length());
+    });
+    // Dragging left highlights words while held, and releasing deletes the whole highlighted block.
+    dragDelete(-2.3f, 0, () -> await("highlighted two words", () -> onUi(() -> {
+      int lo = Math.min(field.getSelectionStart(), field.getSelectionEnd());
+      int hi = Math.max(field.getSelectionStart(), field.getSelectionEnd());
+      return field.getText().subSequence(lo, hi).toString().equals("mọi người");
+    })));
+    expect(field, "xin chào ");
+
+    // Dragging left and back right to Delete collapses the highlight and deletes nothing on release.
+    instrumentation.runOnMainSync(() -> {
+      field.setText("one two three");
+      field.setSelection(field.length());
+    });
+    Rect rect = keyboardBounds();
+    float dp = context.getResources().getDisplayMetrics().density;
+    float[] center = middle("delete");
+    float x = rect.left + center[0] * rect.width() / 1179f, y = designToScreenY(rect, center[1]);
+    float dx = -2.3f * KeyboardProofView.DELETE_WORD * dp;
+    long down = SystemClock.uptimeMillis();
+    inject(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, y, 0));
+    SystemClock.sleep(20);
+    for (int i = 1; i <= 8; i++) {
+      inject(MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE,
+          x + dx * i / 8f, y, 0));
+      SystemClock.sleep(20);
+    }
+    await("selection active", () -> onUi(() -> field.getSelectionStart() != field.getSelectionEnd()));
+    for (int i = 7; i >= 0; i--) {
+      inject(MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE,
+          x + dx * i / 8f, y, 0));
+      SystemClock.sleep(20);
+    }
+    inject(MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0));
+    instrumentation.waitForIdleSync();
+    expect(field, "one two three");
+
+    // Dragging up on multiline text highlights across lines, deletes the whole block, and keeps focus.
+    instrumentation.runOnMainSync(() -> {
+      field.setText("line one\nline two\nline three");
+      field.setSelection(field.length());
+    });
+    dragDelete(0, -1.4f, () -> await("multiline highlight", () -> onUi(() -> {
+      int lo = Math.min(field.getSelectionStart(), field.getSelectionEnd());
+      int hi = Math.max(field.getSelectionStart(), field.getSelectionEnd());
+      return hi == field.length() && lo < "line one\nline two\n".length();
+    })));
+    await("multiline deleted", () -> onUi(() -> field.length() < "line one\nline two\n".length()));
+    instrumentation.runOnMainSync(() -> assertTrue("Focus left the field", field.isFocused()));
+  }
+
   private void tapGlobe() {
     tap(130f, 2440f);
   }

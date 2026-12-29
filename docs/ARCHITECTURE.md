@@ -20,7 +20,7 @@ enabled keyboard across updates.
 | Package | Responsibility |
 | --- | --- |
 | `hu.keyboard.proof` | Android entrypoints (`KeyboardService`, activities), `ActiveEditor`, `KeyboardSettings`, `Languages`, `EnterKey`, `Secret`, `NoticeText` |
-| `hu.keyboard.proof.keyboard` | `KeyboardProofView`, `CompositionSession`, `SuggestionQueue`, `KeyboardLayoutMetrics`, `KeyboardPreview`, `Wallpaper` |
+| `hu.keyboard.proof.keyboard` | `KeyboardProofView`, `CompositionSession`, `DeleteSelection`, `SuggestionQueue`, `KeyboardLayoutMetrics`, `KeyboardPreview`, `Wallpaper` |
 | `hu.keyboard.proof.typing` | Key targets/areas, word/letter/phrase models, `KeyDecoder`, `Splitter`, `LookBack`, `EnglishFixer`, `TypingMemory`, `CorrectionManager` |
 | `hu.keyboard.proof.vietnamese` | `Telex`, `TelexKeys`, `TelexFixer`, `VietnameseModel`, `VietnameseSuggestions`, `NextSyllables`, `Marks`, `LoanWords`, `SoundAlikes`, `Teencode` |
 | `hu.keyboard.proof.swipe` | `SwipePath`, `SwipeTrail`, `SwipeTyping`, `SwipeSearch`, `SwipeWords`, `EnglishSwipes`, `VietnameseSwipes` |
@@ -158,6 +158,12 @@ bottom edge as well, and take only what lands on their picture (`onBar`): a fing
 keys meant the key above it. `KeyboardService.Frame` keeps all pages above the navigation buttons of a phone that has some.
 An app that changes its text, as a chat does once a message is sent, starts its field anew, often
 under a finger that is down by then: where the field wants the same keys, `KeyboardProofView.goOn` lets that finger finish.
+
+Backspace drag selection: dragging left or up from Backspace outside passwords, the numpad, emoji search and a locked
+phone hands the gesture to `DeleteSelection`, which highlights words horizontally through `ActiveEditor.snapshot` and
+`setSelection` and lines vertically through shifted arrow keys (falling back to newline steps where an editor normalizes
+backward selections). Releasing deletes the highlighted range; sliding back to Backspace or cancelling restores the text
+untouched. Tapping or holding Backspace still keeps single-character and repeating deletion.
 
 English and Vietnamese each remember their own layout. The globe goes through the languages
 chosen in settings, in the order shown there. Android keeps a language of its own for the keyboard and

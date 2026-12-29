@@ -104,6 +104,22 @@ public final class KeyboardProofView extends View {
       delete();
     }
 
+    /** A finger started dragging from Backspace to highlight text for deletion. */
+    default void deleteSelectStart() {}
+
+    /** Expands or shrinks the highlighted delete range by whole words and lines; negative is left and up. */
+    default boolean deleteSelect(int words, int rows) {
+      return false;
+    }
+
+    /** The finger lifted after highlighting from Backspace: deletes the highlighted text, if any. */
+    default boolean deleteSelectCommit() {
+      return false;
+    }
+
+    /** The gesture was interrupted before release: clears the highlight without deleting. */
+    default void deleteSelectCancel() {}
+
     /** A suggestion strip slot was tapped; null (the idle middle) opens the clipboard list. */
     default void pick(String value) {}
 
@@ -185,6 +201,7 @@ public final class KeyboardProofView extends View {
   /** The place of the strip under the finger, or -1. */
   private int stripSlot = -1;
   private int deleteRepeats;
+  private boolean deleteRepeated, deleteSelecting;
 
   public void setSuggestionStrip(boolean shown) {
     stripShown = shown;
@@ -321,6 +338,8 @@ public final class KeyboardProofView extends View {
   private float padX, padY;
   /** Finger travel in dp per character and per line, close to the size of body text. */
   public static final float PAD_COLUMN = 9, PAD_ROW = 23;
+  /** Finger travel in dp to start highlighting from Backspace, and per word once active. */
+  public static final float DELETE_START_X = 14, DELETE_START_Y = 18, DELETE_WORD = 22;
   /** How far the key labels have faded for the trackpad, and the accent the highlight lies on. */
   private final LiquidGlass.Spring blank = new LiquidGlass.Spring(0, 1, 700),
       pill = new LiquidGlass.Spring(0, 0.8f, 900);
@@ -387,6 +406,7 @@ public final class KeyboardProofView extends View {
   public boolean goOn(
       KeyboardLayoutMetrics.NumpadMode numpad, boolean sensitive, boolean address, String action, boolean primary) {
     if (activePointer < 0
+        || deleteSelecting
         || emojiSearch
         || numpad != numpadMode
         || sensitive != privateEditor
@@ -763,9 +783,9 @@ public final class KeyboardProofView extends View {
 
   /** Forgets every finger that is still down, and ends what it has begun. */
   private void letGo() {
-    boolean swiped = swiping, opened = accents != null;
+    boolean swiped = swiping, opened = accents != null, selecting = deleteSelecting;
     handler.removeCallbacksAndMessages(null);
-    globeDown = microphoneDown = slidingText = false;
+    globeDown = microphoneDown = slidingText = deleteRepeated = deleteSelecting = false;
     activePointer = stripSlot = -1;
     pressed = null;
     accents = null;
@@ -773,6 +793,7 @@ public final class KeyboardProofView extends View {
     dropSwipe();
     if (swiped) output.swipeCancelled();
     if (opened) output.popup(false);
+    if (selecting) output.deleteSelectCancel();
   }
 
   private boolean isDark() {
@@ -1893,6 +1914,48 @@ public final class KeyboardProofView extends View {
     motion.start();
   }
 
+  private boolean selectsOnDelete(Key key) {
+    return !privateEditor && !emojiSearch && !page.equals("numpad") && key != null && key.label.equals("delete");
+  }
+
+  private boolean startsDeleteSelect(float x, float y) {
+    float dp = getResources().getDisplayMetrics().density / scale;
+    return downX - x >= DELETE_START_X * dp || (downY - y) * boardHeight >= DELETE_START_Y * dp;
+  }
+
+  private void startDeleteSelection(float x, float y) {
+    handler.removeCallbacksAndMessages(null);
+    path = null;
+    deleteSelecting = longPressed = true;
+    float dp = getResources().getDisplayMetrics().density / scale;
+    float word = DELETE_WORD * dp, row = PAD_ROW * dp / boardHeight;
+    boolean horizontal = downX - x >= DELETE_START_X * dp;
+    int words = horizontal ? Math.min(-1, (int) ((x - downX) / word)) : 0;
+    int rows = !horizontal && (downY - y) * boardHeight >= DELETE_START_Y * dp ? -1 : 0;
+    padX = downX + words * word;
+    padY = downY + rows * row;
+    output.deleteSelectStart();
+    if (output.deleteSelect(words, rows)) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+  }
+
+  /** Expands or shrinks the highlighted delete range by whole words horizontally and lines vertically. */
+  private void dragDeleteSelect(float x, float y) {
+    float dp = getResources().getDisplayMetrics().density / scale;
+    float word = DELETE_WORD * dp, row = PAD_ROW * dp / boardHeight;
+    int words = (int) ((x - padX) / word);
+    if (words != 0) {
+      padX += words * word;
+      // Same thumb-arc filter as the trackpad: only travel steeper than 45 degrees adds up to a line.
+      float drift = Math.abs(words) * word / boardHeight;
+      padY += Math.max(-drift, Math.min(drift, y - padY));
+    }
+    // One line per event, so each step can see where the last has moved the selection.
+    int rows = (int) Math.signum((int) ((y - padY) / row));
+    padY += rows * row;
+    if ((words != 0 || rows != 0) && output.deleteSelect(words, rows))
+      performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+  }
+
   /** How far a finger may wander and still tap, in units of the layout. */
   private float slop() {
     return android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop() / scale;
@@ -2009,7 +2072,15 @@ public final class KeyboardProofView extends View {
 
   /** Goes on deleting while Backspace is held, and after a while by whole words, at a calmer pace. */
   private void deleteMore() {
-    if (pressed == null || !pressed.label.equals("delete") || removals > 0 && !isAttachedToWindow()) return;
+    if (pressed == null || !pressed.label.equals("delete") || deleteSelecting
+        || removals > 0 && !isAttachedToWindow()) return;
+    if (!deleteRepeated) {
+      deleteRepeated = true;
+      output.backspace();
+      output.delete();
+      handler.postDelayed(this::deleteMore, settings.number("delete_repeat", 65));
+      return;
+    }
     boolean words = !privateEditor && !page.equals("numpad") && ++deleteRepeats > 14;
     if (words) output.deleteWord();
     else output.delete();
@@ -2030,7 +2101,13 @@ public final class KeyboardProofView extends View {
   /** Does what a key says once it is let go of. */
   private void commit(Key key) {
     switch (key.label) {
-      case "delete", "globe" -> {} // Delete has acted when it went down, and the globe has its own way in fingerUp.
+      case "globe" -> {} // The globe has its own way in fingerUp.
+      case "delete" -> {
+        if (!deleteRepeated) {
+          output.backspace();
+          output.delete();
+        }
+      }
       case "shift" -> {
         // Two taps in a row make all letters capitals.
         long now = SystemClock.uptimeMillis();
@@ -2215,7 +2292,7 @@ public final class KeyboardProofView extends View {
    * @return whether the new finger counts from here on, as if it were the first
    */
   private boolean takesOver() {
-    if (accents != null || trackpad) return false;
+    if (accents != null || trackpad || deleteSelecting) return false;
     int before = removals;
     handler.removeCallbacksAndMessages(null);
     if (globeDown) {
@@ -2238,6 +2315,7 @@ public final class KeyboardProofView extends View {
     if (removals != before) return false;
     path = null;
     pressed = null;
+    deleteRepeated = false;
     // What the editor said while the last key was down, such as Backspace, is for this one.
     if (!shifted) applyCapital();
     return true;
@@ -2270,6 +2348,8 @@ public final class KeyboardProofView extends View {
     }
     pressed = target(x, y);
     deleteRepeats = 0;
+    deleteRepeated = false;
+    deleteSelecting = false;
     trackpadDragged = false;
     slidingText = writes(pressed);
     path = null;
@@ -2282,8 +2362,11 @@ public final class KeyboardProofView extends View {
     if (settings.enabled("sound", false))
       getContext().getSystemService(AudioManager.class).playSoundEffect(AudioManager.FX_KEY_CLICK, 0.3f);
     if (pressed.label.equals("delete")) {
-      output.backspace();
-      output.delete();
+      if (!selectsOnDelete(pressed)) {
+        deleteRepeated = true;
+        output.backspace();
+        output.delete();
+      }
       handler.postDelayed(this::deleteMore, settings.number("delete_delay", 380));
     } else if (pressed.label.equals("globe")) holdGlobe();
     else if (opensTrackpad(hit(x, y)))
@@ -2329,9 +2412,12 @@ public final class KeyboardProofView extends View {
     } else if (trackpad) {
       trackpadDragged |= e.getEventTime() - pressTime >= holdMs() || Math.abs(x - downX) > 42;
       if (trackpadDragged) dragTrackpad(x, y);
+    } else if (deleteSelecting) {
+      dragDeleteSelect(x, y);
     } else if (accents != null) choose(x);
     else if (path != null) followSwipe(e, index);
     else if (opensTrackpad(pressed) && Math.abs(x - downX) > 42) startTrackpad(true);
+    else if (selectsOnDelete(pressed) && startsDeleteSelect(x, y)) startDeleteSelection(x, y);
     else if (!longPressed) slide(x, y);
   }
 
@@ -2342,6 +2428,7 @@ public final class KeyboardProofView extends View {
       if (travel(x, y) < slop()) return;
       targeted = false;
     }
+    if (selectsOnDelete(pressed) && x <= pressed.rect.right + 30 && y <= pressed.rect.bottom + 35) return;
     if (pressed != null && (slidingText ? holds(pressed.rect, 22, 28, x, y) : holds(pressed.rect, 30, 35, x, y))) return;
     Key over = slidingText ? hit(x, y) : null;
     if (!writes(over)) over = null;
@@ -2386,7 +2473,11 @@ public final class KeyboardProofView extends View {
   private void liftKey(MotionEvent e, boolean held) {
     path = null;
     lastTap = e.getEventTime();
-    if (accents != null) {
+    boolean selected = deleteSelecting;
+    deleteSelecting = false;
+    if (selected) {
+      if (output.deleteSelectCommit() && !deleteRepeated) output.backspace();
+    } else if (accents != null) {
       emit(cased(accents.cells.get(chosen).label));
       lettersGoOn();
       output.popup(false);
@@ -2396,7 +2487,8 @@ public final class KeyboardProofView extends View {
       boolean tapped = opensTrackpad(pressed) || trackpad ? !trackpadDragged && !held : !longPressed;
       if (tapped) commit(pressed);
     }
-    boolean moved = pressed != null && (pressed.label.equals("delete") || pressed.label.equals("return"));
+    boolean moved = selected || pressed != null && (pressed.label.equals("delete") || pressed.label.equals("return"));
+    deleteRepeated = false;
     pressed = null;
     accents = null;
     activePointer = -1;

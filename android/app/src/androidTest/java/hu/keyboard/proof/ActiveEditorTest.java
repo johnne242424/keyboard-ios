@@ -110,4 +110,50 @@ public final class ActiveEditorTest {
     assertFalse(results[1]);
     assertFalse(results[2]);
   }
+
+  /** snapshot() prefers SurroundingText and falls back to ExtractedText when offsets are missing. */
+  @Test
+  public void snapshotReadsSelectionFromSurroundingOrExtractedText() {
+    var snaps = new hu.keyboard.proof.keyboard.DeleteSelection.Target.Snapshot[3];
+    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+      View view = new View(InstrumentationRegistry.getInstrumentation().getTargetContext());
+      Answers[] cases = {
+        new Answers(new SurroundingText("hello world", 11, 6, 4), null),
+        new Answers(new SurroundingText("abc", 3, 3, -1), whole(4, 5)),
+        new Answers(null, null)
+      };
+      for (int i = 0; i < cases.length; i++) {
+        Answers app = cases[i];
+        InputConnection connection = new BaseInputConnection(view, true) {
+          @Override
+          public SurroundingText getSurroundingText(int before, int after, int flags) {
+            return app.around;
+          }
+
+          @Override
+          public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
+            return app.whole;
+          }
+        };
+        ActiveEditor editor = new ActiveEditor(new InputMethodService() {
+          @Override
+          public InputConnection getCurrentInputConnection() {
+            return connection;
+          }
+        });
+        snaps[i] = editor.snapshot(32, 32);
+      }
+    });
+    assertNotNull(snaps[0]);
+    assertEquals("hello world", snaps[0].text());
+    assertEquals(4, snaps[0].offset());
+    assertEquals(6, snaps[0].selectionStart());
+    assertEquals(11, snaps[0].selectionEnd());
+    assertNotNull(snaps[1]);
+    assertEquals("synthetic", snaps[1].text());
+    assertEquals(4, snaps[1].offset());
+    assertEquals(5, snaps[1].selectionStart());
+    assertEquals(5, snaps[1].selectionEnd());
+    assertNull(snaps[2]);
+  }
 }

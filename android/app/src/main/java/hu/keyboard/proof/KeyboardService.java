@@ -35,6 +35,7 @@ import hu.keyboard.proof.emoji.EmojiQuery;
 import hu.keyboard.proof.emoji.EmojiSearchPanel;
 import hu.keyboard.proof.emoji.EmojiWords;
 import hu.keyboard.proof.keyboard.CompositionSession;
+import hu.keyboard.proof.keyboard.DeleteSelection;
 import hu.keyboard.proof.keyboard.KeyboardLayoutMetrics;
 import hu.keyboard.proof.keyboard.KeyboardProofView;
 import hu.keyboard.proof.swipe.SwipePath;
@@ -85,6 +86,56 @@ public final class KeyboardService extends InputMethodService implements Keyboar
   private boolean locked;
 
   private final ActiveEditor editor = new ActiveEditor(this);
+  private final DeleteSelection deleteSelection =
+      new DeleteSelection(
+          new DeleteSelection.Target() {
+            @Override
+            public Snapshot snapshot(int before, int after) {
+              return editor.snapshot(before, after);
+            }
+
+            @Override
+            public String before(int length) {
+              return editor.before(length);
+            }
+
+            @Override
+            public boolean hasSelection() {
+              return editor.hasSelection();
+            }
+
+            @Override
+            public boolean setSelection(int anchor, int focus) {
+              return editor.setSelection(anchor, focus);
+            }
+
+            @Override
+            public void extendByKey(DeleteSelection.Direction direction) {
+              editor.sendShiftKey(
+                  switch (direction) {
+                    case LEFT -> KeyEvent.KEYCODE_DPAD_LEFT;
+                    case RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT;
+                    case UP -> KeyEvent.KEYCODE_DPAD_UP;
+                    case DOWN -> KeyEvent.KEYCODE_DPAD_DOWN;
+                  });
+            }
+
+            @Override
+            public void collapseRight() {
+              editor.sendKey(KeyEvent.KEYCODE_DPAD_RIGHT);
+            }
+
+            @Override
+            public void deleteSelected() {
+              composition.finish();
+              editor.commit("");
+            }
+
+            @Override
+            public boolean multiline() {
+              return KeyboardService.multiline(getCurrentInputEditorInfo());
+            }
+          });
   private final EmojiQuery query = new EmojiQuery();
   private EmojiSearchPanel searchPanel;
   /** Counts the searches. */
@@ -409,6 +460,7 @@ public final class KeyboardService extends InputMethodService implements Keyboar
     KeyboardSettings.refreshPhoneLanguage();
     super.onStartInput(info, restarting);
     swiping.forget();
+    deleteSelection.reset();
     guessing = false;
     endDictation();
     searching = popupVisible = false;
@@ -724,6 +776,7 @@ public final class KeyboardService extends InputMethodService implements Keyboar
   public void onFinishInputView(boolean finishingInput) {
     swiping.settle();
     swiping.cancel();
+    deleteSelection.reset();
     endDictation();
     inputViewActive = false;
     mainHandler.removeCallbacks(lockWatch);
@@ -788,6 +841,7 @@ public final class KeyboardService extends InputMethodService implements Keyboar
   public void onUpdateSelection(
       int oldStart, int oldEnd, int newStart, int newEnd, int candidatesStart, int candidatesEnd) {
     super.onUpdateSelection(oldStart, oldEnd, newStart, newEnd, candidatesStart, candidatesEnd);
+    deleteSelection.selectionUpdated(newStart, newEnd);
     if (speech != null && speech.active()) followDictation(newStart, newEnd, candidatesEnd);
     composition.selectionChanged(newStart, newEnd, candidatesEnd);
     updateShift();
@@ -1208,6 +1262,35 @@ public final class KeyboardService extends InputMethodService implements Keyboar
     String prefix = editor.before(64);
     if (prefix.isEmpty()) delete();
     else editor.deleteBefore(wordDeletionLength(prefix));
+  }
+
+  @Override
+  public void deleteSelectStart() {
+    finishGesture();
+    if (searching || sensitive || locked || getCurrentInputConnection() == null) return;
+    composition.finish();
+    deleteSelection.start();
+  }
+
+  @Override
+  public boolean deleteSelect(int words, int rows) {
+    if (searching || sensitive || locked || getCurrentInputConnection() == null) return false;
+    return deleteSelection.step(words, rows);
+  }
+
+  @Override
+  public boolean deleteSelectCommit() {
+    if (searching || sensitive || locked || getCurrentInputConnection() == null) {
+      deleteSelection.reset();
+      return false;
+    }
+    return deleteSelection.commit();
+  }
+
+  @Override
+  public void deleteSelectCancel() {
+    if (getCurrentInputConnection() == null) deleteSelection.reset();
+    else deleteSelection.cancel();
   }
 
   /** Include trailing spaces. For punctuation or emoji, take just the preceding grapheme. */
